@@ -1,0 +1,198 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Stocky 1.4.0 is a self-hosted
+    # homelab hardware tracker and
+    # spare parts ledger: sites,
+    # racks, chassis, installed
+    # parts, spare stock, movements
+    # and fleet topology in one
+    # container (PocketBase with
+    # SQLite serving a Vue app).
+    # Packaged unmodified from the
+    # upstream author's Docker Hub
+    # image 0xwulf/stocky:1.4.0,
+    # version-pinned for amd64 and
+    # arm64 (verified from the
+    # Docker Hub API), not latest.
+    # One container; no external
+    # database or service is needed.
+    # Licence: MIT (upstream
+    # LICENSE bundled verbatim as
+    # upstream-LICENSE.txt); Stocky
+    # is a project of 0xWulf.
+    # Bundled dependencies,
+    # including PocketBase, keep
+    # their own licences.
+    image: 0xwulf/stocky:1.4.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # One mount inside the single
+    # app data folder: pb_data is
+    # the PocketBase data folder
+    # (/pb/pb_data) with the SQLite
+    # database, settings, backups
+    # and the generated superuser
+    # password file below. Privacy:
+    # the database holds your
+    # inventory, serial numbers,
+    # host telemetry you import,
+    # user accounts and hashed
+    # ingest tokens; keep the app
+    # data folder and any backup of
+    # it private. Deleting the app
+    # data folder deletes all of it.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/pb_data:/pb/pb_data
+    # Web app, API and PocketBase
+    # dashboard on one port:
+    # http://<NAS>:18665/ and
+    # http://<NAS>:18665/_/
+    # (8080 inside the container).
+    # No other port is published.
+    # Authentication, verified
+    # live: there is no public
+    # sign-up (creating a user
+    # without a superuser session is
+    # rejected) and no fixed
+    # default password remains.
+    # Upstream asks for a docker
+    # exec to create the first
+    # PocketBase superuser, or
+    # prints a one-time installer
+    # link with a token to the log;
+    # this package instead
+    # generates a random superuser
+    # password on first start into
+    # pb_data/secrets/
+    # superuser-password.txt in the
+    # app data folder (mode 600,
+    # never printed to the log, and
+    # no installer link is printed
+    # because the superuser already
+    # exists when the server
+    # starts). Read that file in
+    # the TOS file manager, sign in
+    # at http://<NAS>:18665/_/ as
+    # admin@stocky.local, create
+    # your user account in the
+    # users collection, then sign
+    # in at http://<NAS>:18665/
+    # with that account. Change the
+    # superuser password in the
+    # dashboard promptly and keep
+    # the file private; restarts do
+    # not reset it (verified live).
+    # Signed-out visitors see a
+    # public overview page
+    # (/welcome) and a read-only,
+    # browser-only demo (/demo)
+    # with invented sample data;
+    # neither exposes your
+    # inventory and the demo sends
+    # no request to the Stocky API.
+    # Do not publish port 18665
+    # directly to the internet;
+    # keep it on your trusted LAN
+    # or behind a properly secured
+    # reverse proxy, and block /_/
+    # and /api/collections/
+    # _superusers/ on any public
+    # proxy.
+    ports:
+      - "18665:8080"
+    # Third-party API disclosure:
+    # Stocky sends no telemetry
+    # and makes no outbound
+    # connection by itself
+    # (verified in source and
+    # live). Optional features you
+    # enable may send data: SMTP
+    # password-reset mail through
+    # a mail server you configure
+    # in the dashboard, and
+    # hardware discovery collectors
+    # you run on your own machines
+    # push inventory snapshots to
+    # this server using scoped
+    # ingest tokens you create in
+    # the app (stored hashed,
+    # expiring and revocable; no
+    # token exists by default and
+    # the ingest endpoint rejects
+    # requests without one,
+    # verified live).
+    # Runs as the image's own
+    # non-root stocky user
+    # (uid/gid 1000, the owner the
+    # pb_data folder must be
+    # writable by). No privileged
+    # mode, no extra capabilities
+    # and no docker socket are
+    # needed.
+    user: "1000:1000"
+    # Wrapper: on first start only
+    # (marker file absent),
+    # generate a random superuser
+    # password (64 hex characters
+    # from /dev/urandom) into
+    # pb_data/secrets/
+    # superuser-password.txt if
+    # missing, force mode 600, and
+    # create the PocketBase
+    # superuser admin@stocky.local
+    # with it before the server
+    # starts, so no installer link
+    # is ever printed. The marker
+    # file then prevents any later
+    # reset, so a superuser
+    # password changed in the
+    # dashboard survives restarts
+    # (verified live). The value
+    # is never printed. Afterwards
+    # the upstream server command
+    # is exec'd unchanged. Do not
+    # delete the marker file; if
+    # you delete the password file
+    # after changing the superuser
+    # password it is not recreated
+    # while the marker exists.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        umask 077
+        mkdir -p /pb/pb_data/secrets
+        if [ ! -f /pb/pb_data/secrets/superuser-created ]; then
+          if [ ! -s /pb/pb_data/secrets/superuser-password.txt ]; then
+            head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /pb/pb_data/secrets/superuser-password.txt
+            printf '\n' >> /pb/pb_data/secrets/superuser-password.txt
+          fi
+          chmod 600 /pb/pb_data/secrets/superuser-password.txt
+          /pb/pocketbase superuser upsert admin@stocky.local "$$(cat /pb/pb_data/secrets/superuser-password.txt)" --dir=/pb/pb_data --migrationsDir=/pb/pb_migrations --hooksDir=/pb/pb_hooks
+          touch /pb/pb_data/secrets/superuser-created
+          chmod 600 /pb/pb_data/secrets/superuser-created
+        fi
+        exec /pb/pocketbase serve --http=0.0.0.0:8080 --dir=/pb/pb_data --publicDir=/pb/pb_public --migrationsDir=/pb/pb_migrations --hooksDir=/pb/pb_hooks --automigrate=false --dev=false --hooksWatch=false
+    # Healthcheck: request the
+    # app's own /api/health
+    # endpoint on 127.0.0.1:8080
+    # with the busybox wget shipped
+    # in the image, the same probe
+    # as the upstream Dockerfile
+    # HEALTHCHECK (verified live
+    # that the endpoint answers
+    # 200 without authentication).
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+x-app-meta:
+  web:
+    port: 18665
+    protocol: http
